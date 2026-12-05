@@ -1,17 +1,23 @@
-"""Keep the podcast episodes on the site in sync with the YouTube "Podcasts" playlist.
+"""Keep the podcast episodes on the site in sync with the CS Connect YouTube channel.
 
-data/episodes.json is the list of episodes. This script:
+data/episodes.json is the list of episodes. Each run:
 
-1. Reads the playlist's public RSS feed (no API key needed).
-2. Adds every video that is not in data/episodes.json yet, with the next episode number.
-3. Fills in any missing durations from the video's YouTube page.
-4. Rewrites the generated blocks in podcasts.html and index.html from data/episodes.json.
+1. Reads the public RSS feed of the "Podcasts" playlist (no API key needed).
+2. Reads the feed of the channel's long-form uploads (no Shorts, no live streams).
+   An upload that is not in the playlist counts as an episode when its title has
+   "| Ft. Guest" and it is at least 20 minutes long. So an episode still appears
+   when somebody forgets to add it to the playlist.
+3. Adds every new episode with the next episode number.
+4. Copies title changes made on YouTube to the site.
+5. Fills in missing durations (from the playlist pages, then from the video page).
+6. Rewrites the generated blocks in podcasts.html and index.html from data/episodes.json.
 
 It never removes an episode. To change a title or a description, edit data/episodes.json;
-the next run rewrites the HTML from it.
+the next run rewrites the HTML from it. A title you edit stays until the title on
+YouTube changes.
 
 Usage:
-    python scripts/sync-podcasts.py                # fetch from YouTube, then render
+    python scripts/sync-podcasts.py                # read YouTube, then render
     python scripts/sync-podcasts.py --render-only  # render the HTML from data/episodes.json only
 
 Python 3.9+, standard library only.
@@ -35,6 +41,7 @@ PODCASTS_HTML = ROOT / "podcasts.html"
 INDEX_HTML = ROOT / "index.html"
 
 FEED_URL = "https://www.youtube.com/feeds/videos.xml?playlist_id={}"
+PLAYLIST_URL = "https://www.youtube.com/playlist?list={}&hl=en"
 WATCH_URL = "https://www.youtube.com/watch?v={}&hl=en"
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -48,11 +55,18 @@ NS = {
 # Dates show as the month in Pakistan time (UTC+5, no daylight saving).
 PKT = dt.timezone(dt.timedelta(hours=5))
 DESCRIPTION_MAX = 220
+CHANNEL_MIN_SECONDS = 20 * 60
+GUEST_TITLE = re.compile(r"\|\s*ft\.?\s+\S", re.IGNORECASE)
 PLAY_PATH = '<polygon points="6,3 20,12 6,21"/>'
 
 
 class FetchError(Exception):
     """The network or YouTube failed. Usually temporary."""
+
+
+def warn(message):
+    # Shows as a warning on the workflow run. A warning does not fail the run.
+    print(f"::warning::{message}")
 
 
 # ─── FETCH ──────────────────────────────────────────────
@@ -71,13 +85,13 @@ def fetch(url, attempts=3):
             last = err
             if attempt < attempts - 1:
                 time.sleep(5 * (attempt + 1))
-    raise FetchError(f"{url}: {last}")
+    raise FetchError(f"{url.split('?')[0]}: {last}")
 
 
 def read_feed(playlist_id):
-    """Return the playlist's videos from its RSS feed (YouTube lists the newest 15)."""
-    xml_text = fetch(FEED_URL.format(playlist_id))
-    root = ET.fromstring(xml_text)  # A non-XML answer is a real failure: let it raise.
+    """Videos in a playlist's RSS feed. YouTube lists the newest 15."""
+    root = ET.fromstring(fetch(FEED_URL.format(playlist_id)))  # Not XML = a real failure: raise.
+    now = dt.datetime.now(dt.timezone.utc)
     videos = []
     for entry in root.findall("atom:entry", NS):
         video_id = entry.findtext("yt:videoId", default="", namespaces=NS).strip()
@@ -86,39 +100,78 @@ def read_feed(playlist_id):
         description = entry.findtext("media:group/media:description", default="", namespaces=NS)
         if not video_id or not title or not published:
             continue
+        stamp = parse_time(published)
         videos.append(
             {
                 "videoId": video_id,
                 "title": title,
-                "published": to_pkt_date(published),
+                "published": stamp.astimezone(PKT).date().isoformat(),
+                "future": stamp > now,  # a premiere that has not started
                 "description": first_sentence(description or ""),
             }
         )
     return videos
 
 
+def read_playlist_page(playlist_id):
+    """{videoId: (seconds or None, badge texts)} from a playlist's web page (up to 100 videos)."""
+    page = fetch(PLAYLIST_URL.format(playlist_id), attempts=2)
+    match = re.search(r"var ytInitialData = (\{.*?\});</script>", page, re.S)
+    if not match:
+        return {}
+    found = {}
+
+    def walk(node):
+        if isinstance(node, dict):
+            if "lockupViewModel" in node:
+                item = node["lockupViewModel"]
+                add(item.get("contentId"), json.dumps(item))
+            elif "playlistVideoRenderer" in node:
+                item = node["playlistVideoRenderer"]
+                text = json.dumps(item)
+                if item.get("lengthSeconds"):
+                    text += f' "text": "{int(item["lengthSeconds"]) // 60}:{int(item["lengthSeconds"]) % 60:02d}"'
+                add(item.get("videoId"), text)
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    def add(video_id, text):
+        if not video_id:
+            return
+        badges = re.findall(r'"text": "([^"]{1,40})"', text)
+        seconds = None
+        for badge in badges:
+            if re.fullmatch(r"\d+(?::\d\d){1,2}", badge):
+                parts = [int(p) for p in badge.split(":")]
+                seconds = sum(p * 60 ** i for i, p in enumerate(reversed(parts)))
+                break
+        found[video_id] = (seconds, badges)
+
+    walk(json.loads(match.group(1)))
+    return found
+
+
 def read_watch_page(video_id):
-    """Return (seconds, upcoming) from the video's page. seconds is None when not found."""
+    """Seconds from the video's own page, or None. YouTube often hides it from servers."""
     page = fetch(WATCH_URL.format(video_id), attempts=2)
-    upcoming = '"isUpcoming":true' in page
     match = re.search(r'"lengthSeconds":"(\d+)"', page)
     if match and int(match.group(1)) > 0:
-        return int(match.group(1)), upcoming
+        return int(match.group(1))
     match = re.search(r'itemprop="duration" content="PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?"', page)
     if match and any(match.groups()):
         h, m, s = (int(g or 0) for g in match.groups())
-        total = h * 3600 + m * 60 + s
-        if total > 0:
-            return total, upcoming
-    return None, upcoming
+        return h * 3600 + m * 60 + s or None
+    return None
 
 
 # ─── TEXT HELPERS ───────────────────────────────────────
 
 
-def to_pkt_date(iso):
-    stamp = dt.datetime.fromisoformat(iso.replace("Z", "+00:00"))
-    return stamp.astimezone(PKT).date().isoformat()
+def parse_time(iso):
+    return dt.datetime.fromisoformat(iso.replace("Z", "+00:00"))
 
 
 ABBREVIATIONS = ("Dr", "Mr", "Mrs", "Ms", "Prof", "Sr", "Jr", "St", "vs", "e.g", "i.e", "U.S", "U.K")
@@ -135,7 +188,7 @@ def first_sentence(text):
         sentence = paragraph[: match.end()]
         break
     if len(sentence) > DESCRIPTION_MAX:
-        sentence = sentence[: DESCRIPTION_MAX].rsplit(" ", 1)[0].rstrip(",;:") + "…"
+        sentence = sentence[:DESCRIPTION_MAX].rsplit(" ", 1)[0].rstrip(",;:") + "…"
     return sentence
 
 
@@ -302,58 +355,118 @@ def render(episodes):
 # ─── SYNC ───────────────────────────────────────────────
 
 
+def uploads_playlist(channel_id):
+    """The channel's long-form uploads: no Shorts, no live streams."""
+    return "UULF" + channel_id[2:]
+
+
 def sync(data):
-    """Add new playlist videos and fill missing durations. Returns a list of log lines."""
-    log = []
+    """Add new episodes, copy title changes, fill durations. Prints what it does."""
     episodes = data["episodes"]
-    known = {ep["videoId"] for ep in episodes}
+    uploads = uploads_playlist(data["channelId"])
 
-    feed = read_feed(data["playlistId"])
-    if not feed:
-        log.append("The playlist feed had no videos. Nothing to add.")
-        return log
+    playlist_feed, channel_feed = [], []
+    try:
+        playlist_feed = read_feed(data["playlistId"])
+    except FetchError as err:
+        warn(f"Could not read the Podcasts playlist feed. The next run tries again. {err}")
+    try:
+        channel_feed = read_feed(uploads)
+    except FetchError as err:
+        warn(f"Could not read the channel uploads feed. The next run tries again. {err}")
 
-    new = sorted((v for v in feed if v["videoId"] not in known), key=lambda v: v["published"])
-    number = max((ep["number"] for ep in episodes), default=0)
-    for video in new:
-        seconds, upcoming = None, False
+    pages = {}
+    for name, playlist_id in (("Podcasts playlist", data["playlistId"]), ("channel uploads", uploads)):
         try:
-            seconds, upcoming = read_watch_page(video["videoId"])
+            found = read_playlist_page(playlist_id)
+            print(f"Read {len(found)} videos from the {name} page.")
+            for video_id, info in found.items():
+                pages.setdefault(video_id, info)
         except FetchError as err:
-            log.append(f"Could not open the page of {video['videoId']} ({err}). Duration left empty for now.")
-        if upcoming:
-            log.append(f"Skipped {video['videoId']} for now: it is a premiere that has not started.")
+            print(f"Could not read the {name} page ({err}).")
+
+    def seconds_of(video_id):
+        seconds = (pages.get(video_id) or (None, []))[0]
+        if seconds:
+            return seconds
+        try:
+            return read_watch_page(video_id)
+        except FetchError:
+            return None
+
+    def upcoming(video):
+        badges = (pages.get(video["videoId"]) or (None, []))[1]
+        return video["future"] or any(
+            re.fullmatch(r"(upcoming|live|live now|premiere|premieres?\b.*|premiering\b.*)", b.strip(), re.I)
+            for b in badges
+        )
+
+    # Title changes made on YouTube.
+    on_youtube = {v["videoId"]: v for v in channel_feed + playlist_feed}
+    for ep in episodes:
+        video = on_youtube.get(ep["videoId"])
+        if not video:
+            continue
+        if "youtubeTitle" not in ep:
+            ep["youtubeTitle"] = video["title"]
+        elif video["title"] != ep["youtubeTitle"]:
+            print(f"EP {ep['number']:02d} title changed on YouTube: {video['title']}")
+            ep["title"] = ep["youtubeTitle"] = video["title"]
+
+    # New episodes: everything in the playlist, plus guest uploads that are missing from it.
+    known = {ep["videoId"] for ep in episodes}
+    in_playlist = {v["videoId"] for v in playlist_feed}
+    candidates = [v for v in playlist_feed if v["videoId"] not in known]
+    for video in channel_feed:
+        if video["videoId"] in known or video["videoId"] in in_playlist:
+            continue
+        if not GUEST_TITLE.search(video["title"]):
+            continue  # not an episode, e.g. a session or a tutorial
+        video["seconds"] = seconds_of(video["videoId"])
+        if not video["seconds"] or video["seconds"] < CHANNEL_MIN_SECONDS:
+            print(f"Not added: '{video['title']}' is on the channel but not in the playlist, and is "
+                  f"not known to be {CHANNEL_MIN_SECONDS // 60}+ minutes long.")
+            continue
+        video["fromChannel"] = True
+        candidates.append(video)
+
+    number = max((ep["number"] for ep in episodes), default=0)
+    for video in sorted(candidates, key=lambda v: v["published"]):
+        if upcoming(video):
+            print(f"Not added yet: '{video['title']}' is a premiere or live stream that has not ended.")
             continue
         number += 1
+        seconds = video.get("seconds") or seconds_of(video["videoId"])
         episodes.append(
             {
                 "number": number,
                 "videoId": video["videoId"],
                 "title": video["title"],
+                "youtubeTitle": video["title"],
                 "published": video["published"],
                 "seconds": seconds,
                 "description": video["description"],
             }
         )
-        log.append(f"Added EP {number:02d}: {video['title']} ({video['videoId']})")
+        where = " from the channel (it is not in the Podcasts playlist)" if video.get("fromChannel") else ""
+        print(f"Added EP {number:02d}{where}: {video['title']} ({video['videoId']})")
+        if not seconds:
+            warn(f"No duration found for EP {number:02d} yet. The next runs try again.")
 
+    added = {ep["videoId"] for ep in episodes} - known
     for ep in episodes:
-        if ep.get("seconds") or any(ep["videoId"] == v["videoId"] for v in new):
+        if ep.get("seconds") or ep["videoId"] in added:
             continue
-        try:
-            seconds, _ = read_watch_page(ep["videoId"])
-        except FetchError:
-            continue
+        seconds = seconds_of(ep["videoId"])
         if seconds:
             ep["seconds"] = seconds
-            log.append(f"Filled in the duration of EP {ep['number']:02d}: {format_duration(seconds)}")
+            print(f"Filled in the duration of EP {ep['number']:02d}: {format_duration(seconds)}")
 
     episodes.sort(key=lambda ep: ep["number"], reverse=True)
-    return log
 
 
-def save_json(data):
-    DATA.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+def to_json(data):
+    return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
 
 
 def set_output(changed):
@@ -372,21 +485,16 @@ def main():
     data = json.loads(original)
 
     if not args.render_only:
-        try:
-            for line in sync(data):
-                print(line)
-        except FetchError as err:
-            # YouTube's feed fails now and then. The next hourly run tries again.
-            print(f"::warning::Could not read the YouTube playlist feed: {err}")
+        sync(data)
 
     data["episodes"].sort(key=lambda ep: ep["number"], reverse=True)
     if not data["episodes"]:
         raise SystemExit("data/episodes.json has no episodes.")
 
     pages = render(data["episodes"])
-    json_changed = json.dumps(data, indent=2, ensure_ascii=False) + "\n" != original
+    json_changed = to_json(data) != original
     if json_changed:
-        save_json(data)
+        DATA.write_text(to_json(data), encoding="utf-8")
     for path, html in pages.items():
         path.write_text(html, encoding="utf-8")
         print(f"Updated {path.name}")

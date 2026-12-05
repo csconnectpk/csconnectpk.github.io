@@ -37,16 +37,19 @@ Static site. No frameworks, no build step.
 
 New episodes appear on the site automatically. Every hour, the workflow
 `.github/workflows/sync-podcasts.yml` reads the YouTube
-[Podcasts playlist](https://www.youtube.com/playlist?list=PLeDoXr4-Cyfn-YIkvOT3Cw3WjDZ8dlU20).
-If the playlist has a video that the site does not show, the workflow adds it
-to `data/episodes.json`, updates `podcasts.html` and the homepage, and deploys
-the site.
+[Podcasts playlist](https://www.youtube.com/playlist?list=PLeDoXr4-Cyfn-YIkvOT3Cw3WjDZ8dlU20)
+and the channel's uploads. If it finds an episode that the site does not show,
+it adds it to `data/episodes.json`, updates `podcasts.html` and the homepage,
+and deploys the site. It needs no API key.
 
-- To show a new episode, add it to the Podcasts playlist on YouTube. Make sure it is public.
-- To show it now, open Actions > Sync podcasts > Run workflow.
+- An episode is a public video in the Podcasts playlist. A channel upload that
+  is not in the playlist also counts when its title has `| Ft. Guest Name` and it
+  is at least 20 minutes long. Shorts and live streams never count.
+- When a title changes on YouTube, the site takes the new title.
+- To show a new episode now, open Actions > Sync podcasts > Run workflow.
 - To change a title or a description, edit `data/episodes.json`. The next run updates the HTML.
   Do not edit the marked episode blocks in the HTML; the next run replaces them.
-- The workflow does not remove episodes. To remove one, remove it from the playlist and from `data/episodes.json`.
+- The workflow does not remove episodes. To remove one, remove it from YouTube and from `data/episodes.json`.
 
 ## Running Locally
 
