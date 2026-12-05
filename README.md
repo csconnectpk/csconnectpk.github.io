@@ -26,8 +26,27 @@ Static site. No frameworks, no build step.
 │   ├── waves.js        # Hero wave animation
 │   └── youtube.js      # YouTube playlist integration
 ├── images/             # Team photos and feature images
+├── data/
+│   └── episodes.json   # Podcast episodes shown on the site
+├── scripts/
+│   └── sync-podcasts.py  # Adds new YouTube episodes to the site
 └── vercel.json         # Deployment config
 ```
+
+## Podcast Episodes
+
+New episodes appear on the site automatically. Every hour, the workflow
+`.github/workflows/sync-podcasts.yml` reads the YouTube
+[Podcasts playlist](https://www.youtube.com/playlist?list=PLeDoXr4-Cyfn-YIkvOT3Cw3WjDZ8dlU20).
+If the playlist has a video that the site does not show, the workflow adds it
+to `data/episodes.json`, updates `podcasts.html` and the homepage, and deploys
+the site.
+
+- To show a new episode, add it to the Podcasts playlist on YouTube. Make sure it is public.
+- To show it now, open Actions > Sync podcasts > Run workflow.
+- To change a title or a description, edit `data/episodes.json`. The next run updates the HTML.
+  Do not edit the marked episode blocks in the HTML; the next run replaces them.
+- The workflow does not remove episodes. To remove one, remove it from the playlist and from `data/episodes.json`.
 
 ## Running Locally
 

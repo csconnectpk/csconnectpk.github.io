@@ -114,7 +114,7 @@
         <span class="stats-bar__label">Cities</span>
       </div>
       <div class="stats-bar__item" data-reveal="delay-3">
-        <span class="stats-bar__number" data-count="12" data-suffix="+">0</span>
+        <span class="stats-bar__number" data-count="12" data-suffix="+" data-episode-count>0</span>
         <span class="stats-bar__label">Episodes</span>
       </div>
     </div>
@@ -220,6 +220,7 @@
 
       <!-- Featured Episode (auto-updated from YouTube when API is configured) -->
       <div data-yt-featured>
+        <!-- episodes:home-featured - made from data/episodes.json by scripts/sync-podcasts.py. Edit the JSON, not this block. -->
         <a href="https://www.youtube.com/watch?v=AUN1O_qC0tQ" target="_blank" rel="noopener" class="podcast-spotlight__featured" data-reveal>
           <div class="podcast-spotlight__featured-thumbnail">
             <img src="https://img.youtube.com/vi/AUN1O_qC0tQ/hqdefault.jpg" alt="HPC, Oak Ridge, Research, Supercomputers | Ft. Awais Khan" loading="lazy">
@@ -237,6 +238,7 @@
             </div>
           </div>
         </a>
+        <!-- /episodes:home-featured -->
       </div>
 
       <div class="mt-xl" data-reveal>

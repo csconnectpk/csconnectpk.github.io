@@ -1,0 +1,52 @@
+# Adds new episodes from the YouTube "Podcasts" playlist to the site.
+# Runs every hour. To run it now: Actions > Sync podcasts > Run workflow.
+# The script is scripts/sync-podcasts.py; the episode list is data/episodes.json.
+
+name: Sync podcasts
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write # commit the new episodes
+  pages: write    # start a Pages deploy (a push from this workflow does not start one)
+  actions: write  # keep this schedule turned on
+
+concurrency:
+  group: sync-podcasts
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # GitHub turns off scheduled workflows after 60 days with no activity in a
+      # public repository. Turning the workflow on again resets that timer.
+      - name: Keep the schedule on
+        continue-on-error: true
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/sync-podcasts.yml/enable"
+
+      - name: Add new episodes
+        id: sync
+        run: python3 scripts/sync-podcasts.py
+
+      - name: Commit and push
+        if: steps.sync.outputs.changed == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/episodes.json index.html podcasts.html
+          git commit -m "Update podcast episodes"
+          git pull --rebase
+          git push
+
+      - name: Deploy the site
+        if: steps.sync.outputs.changed == 'true'
+        run: gh api -X POST "repos/${{ github.repository }}/pages/builds"
