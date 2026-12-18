@@ -12,7 +12,10 @@ data/episodes.json is the list of episodes. Each run:
 5. Fills in missing durations (from the playlist pages, then from the video page).
 6. Rewrites the generated blocks in podcasts.html and index.html from data/episodes.json.
 
-It never removes an episode. To change a title or a description, edit data/episodes.json;
+It never removes an episode by itself. To take one off the site, delete it from "episodes" and
+put its video id in "hidden" in data/episodes.json: the sync never adds a hidden video again.
+Episode numbers follow the publish date (1 = oldest) and are recomputed on every run, so
+removing an episode renumbers the ones after it. To change a title or a description, edit data/episodes.json;
 the next run rewrites the HTML from it. A title you edit stays until the title on
 YouTube changes.
 
@@ -414,7 +417,8 @@ def sync(data):
             ep["title"] = ep["youtubeTitle"] = video["title"]
 
     # New episodes: everything in the playlist, plus guest uploads that are missing from it.
-    known = {ep["videoId"] for ep in episodes}
+    hidden = set(data.get("hidden", []))
+    known = {ep["videoId"] for ep in episodes} | hidden
     in_playlist = {v["videoId"] for v in playlist_feed}
     candidates = [v for v in playlist_feed if v["videoId"] not in known]
     for video in channel_feed:
@@ -465,6 +469,12 @@ def sync(data):
     episodes.sort(key=lambda ep: ep["number"], reverse=True)
 
 
+def renumber(episodes):
+    """Number the episodes by publish date: 1 is the oldest."""
+    for number, ep in enumerate(sorted(episodes, key=lambda ep: (ep["published"], ep["videoId"])), start=1):
+        ep["number"] = number
+
+
 def to_json(data):
     return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
 
@@ -487,6 +497,9 @@ def main():
     if not args.render_only:
         sync(data)
 
+    hidden = set(data.get("hidden", []))
+    data["episodes"] = [ep for ep in data["episodes"] if ep["videoId"] not in hidden]
+    renumber(data["episodes"])
     data["episodes"].sort(key=lambda ep: ep["number"], reverse=True)
     if not data["episodes"]:
         raise SystemExit("data/episodes.json has no episodes.")
