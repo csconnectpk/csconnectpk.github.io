@@ -7,6 +7,15 @@
   ],
   "episodes": [
     {
+      "number": 12,
+      "videoId": "cvvM2zn9x3o",
+      "title": "NED, HP, Cloudflare, Hardware Engineering at NVIDIA | Ft. Yasir Jamal",
+      "youtubeTitle": "NED, HP, Cloudflare, Hardware Engineering at NVIDIA | Ft. Yasir Jamal",
+      "published": "2026-12-23",
+      "seconds": 6912,
+      "description": "Yasir Jamal studied electrical engineering at NED University in Karachi, moved to Houston in 2010, spent over a decade at HP and Hewlett Packard Enterprise, worked as a hardware engineer at Cloudflare, and is now a…"
+    },
+    {
       "number": 11,
       "videoId": "fkhEiubApOE",
       "title": "NUST, Fully Funded PhD at Michigan, AI Inference Startup | Ft. Annus Zulfiqar",
